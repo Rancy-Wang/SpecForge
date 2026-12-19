@@ -57,6 +57,24 @@ class TargetFeatureSpec:
             )
         count = target.get("num_hidden_layers")
         positive_int("target_config.num_hidden_layers", count)
+        if target.get("model_type") == "dory":
+            # Taps refer to complete attention/MLP visits in the effective config.
+            parts = tuple(
+                target.get(f"n_{part}_layers")
+                for part in ("input", "recurrent", "output")
+            )
+            for size in parts:
+                positive_int("Dory section size", size)
+            loops = target.get("n_recurrent_loops")
+            positive_int("n_recurrent_loops", loops)
+            if sum(parts) != count or any(size % 2 for size in parts) or loops > 4:
+                raise ValueError("Invalid Dory sublayer layout")
+            if (
+                target.get("recurrent_kv_cache_mode", "per_loop") != "per_loop"
+                or target.get("post_kv_repeats", 1) != 1
+            ):
+                raise ValueError("Dory taps require per_loop and one post pass")
+            count = (count + (loops - 1) * parts[1]) // 2
         if any(layer >= count for layer in self.target_layer_ids):
             raise ValueError("target_layer_ids exceed target num_hidden_layers")
         if count - 1 in self.target_layer_ids:

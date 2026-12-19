@@ -1,6 +1,9 @@
 """Shared target table resolution for draft bindings and teacher projection."""
 
-from .tensors import TensorStore
+import math
+from dataclasses import dataclass
+
+from .tensors import TensorRef, TensorStore
 from .weight_plan import _validate_unquantized
 
 _TARGET_KEYS = {
@@ -22,6 +25,42 @@ _TARGET_KEYS = {
         "lm_head.weight",
     ),
 }
+
+
+@dataclass(frozen=True)
+class _ScaledTensorRef(TensorRef):
+    """Dory tables in the draft's RMS coordinates. Keep global metadata."""
+
+    factor: float
+    scale: TensorRef | None = None
+
+    def read(self, region=None):
+        weight = super().read(region)
+        if self.scale is None:
+            return (weight.float() * self.factor).to(weight.dtype)
+        gain = self.scale.read(None if region is None else (region[0],)).float()
+        if not (gain.isfinite() & (gain > 0)).all():
+            raise ValueError("Invalid Dory lm_head.logit_scale")
+        return (weight.float() * (gain[:, None] / self.factor)).to(weight.dtype)
+
+
+def _dory_table(refs, config, name, ref):
+    shape = (config["vocab_size"], config["hidden_size"])
+    if ref.info.shape != shape or not ref.info.dtype.is_floating_point:
+        raise ValueError(f"Invalid Dory table {ref.key}")
+    root = math.sqrt(shape[1])
+    if name == "embed_tokens":
+        return _ScaledTensorRef(ref.store, ref.key, root)
+    std = config.get("initializer_range")
+    scale = refs.get("lm_head.logit_scale")
+    if scale is None or not isinstance(std, (float, int)) or not 0 < std < math.inf:
+        raise ValueError(
+            "Dory requires lm_head.logit_scale and positive initializer_range"
+        )
+    _validate_unquantized(scale.key, scale)
+    if scale.info.shape != shape[:1] or not scale.info.dtype.is_floating_point:
+        raise ValueError("Invalid Dory lm_head.logit_scale metadata")
+    return _ScaledTensorRef(ref.store, ref.key, std * root, scale)
 
 
 class TargetWeights(TensorStore):
@@ -47,8 +86,11 @@ class TargetWeights(TensorStore):
 def resolve_target_tensor(store, config, name):
     refs = store.refs()
     overrides = store.keys if isinstance(store, TargetWeights) else {}
+    dory = config.get("model_type") == "dory"
 
     def keys_for(module):
+        if dory and module == "embed_tokens" and module not in overrides:
+            return ("backbone.embeddings.weight",)
         return (overrides[module],) if module in overrides else _TARGET_KEYS[module]
 
     def candidates(module):
@@ -57,6 +99,7 @@ def resolve_target_tensor(store, config, name):
     found = candidates(name)
     if (
         name == "lm_head"
+        and not dory
         and not found
         and name not in overrides
         and _ties_word_embeddings(config)
@@ -64,11 +107,12 @@ def resolve_target_tensor(store, config, name):
         found = candidates("embed_tokens")
     if len(found) != 1:
         raise ValueError(
-            f"{name}: expected one target key of {list(keys_for(name))}, "
-            f"found {found}"
+            f"{name}: expected one target key of {list(keys_for(name))}, found {found}"
         )
     ref = refs[found[0]]
     _validate_unquantized(name, ref)
+    if dory:
+        return _dory_table(refs, config, name, ref)
     return ref
 
 
