@@ -157,6 +157,15 @@ def target_configuration(directory):
     # Some targets (LongCat) store their depth as num_layers only.
     if "num_hidden_layers" not in text and "num_layers" in text:
         text["num_hidden_layers"] = text["num_layers"]
+    if text.get("model_type") == "huginn_raven":
+        if "hidden_size" not in text and "n_embd" in text:
+            text["hidden_size"] = text["n_embd"]
+        if "num_hidden_layers" not in text and "n_layers" in text:
+            text["num_hidden_layers"] = text["n_layers"]
+        if "tie_word_embeddings" not in text and isinstance(
+            text.get("tie_embeddings"), bool
+        ):
+            text["tie_word_embeddings"] = text["tie_embeddings"]
     return text
 
 

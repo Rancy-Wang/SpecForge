@@ -10,6 +10,7 @@ _TARGET_KEYS = {
     "embed_tokens": (
         "language_model.model.embed_tokens.weight",
         "embed.weight",
+        "transformer.wte.weight",
         "model.llm.embed.weight",
         "model.word_embeddings.weight",
         "model.language_model.embed_tokens.weight",
@@ -63,6 +64,31 @@ def _dory_table(refs, config, name, ref):
     return _ScaledTensorRef(ref.store, ref.key, std * root, scale)
 
 
+def _raven_table(config, name, ref):
+    width = (
+        config.get("hidden_size")
+        if "hidden_size" in config
+        else config.get("n_embd")
+    )
+    vocab = config.get("padded_vocab_size") or config.get("vocab_size")
+    shape = (vocab, width)
+    if ref.info.shape != shape or not ref.info.dtype.is_floating_point:
+        raise ValueError(f"Invalid huginn_raven table {ref.key}")
+    if name == "embed_tokens":
+        init_values = config.get("init_values") or {}
+        scale = init_values.get("embed_scale", 1.0)
+        if (
+            isinstance(scale, bool)
+            or not isinstance(scale, (float, int))
+            or not 0 < float(scale) < math.inf
+        ):
+            raise ValueError("huginn_raven requires finite positive embed_scale")
+        scale = float(scale)
+        if scale != 1.0:
+            return _ScaledTensorRef(ref.store, ref.key, scale)
+    return ref
+
+
 class TargetWeights(TensorStore):
     def __init__(self, source, *, cache_dir=None, keys=None):
         from .resolve import resolve_directory, target_configuration
@@ -113,12 +139,16 @@ def resolve_target_tensor(store, config, name):
     _validate_unquantized(name, ref)
     if dory:
         return _dory_table(refs, config, name, ref)
+    if config.get("model_type") == "huginn_raven":
+        return _raven_table(config, name, ref)
     return ref
 
 
 def _ties_word_embeddings(config):
     if "tie_word_embeddings" in config:
         return config["tie_word_embeddings"] is True
+    if config.get("model_type") == "huginn_raven" and "tie_embeddings" in config:
+        return config["tie_embeddings"] is True
     # serialized configs omit values equal to the class default (Gemma ties)
     from transformers import CONFIG_MAPPING
 

@@ -49,13 +49,21 @@ class TargetFeatureSpec:
             )
 
     def validate_target(self, target: Mapping) -> None:
-        width = target.get("hidden_size")
+        width = (
+            target.get("hidden_size")
+            if "hidden_size" in target
+            else target.get("n_embd")
+        )
         positive_int("target_config.hidden_size", width)
         if self.hidden_size != width:
             raise ValueError(
                 "target_features.hidden_size must match target hidden_size"
             )
-        count = target.get("num_hidden_layers")
+        count = (
+            target.get("num_hidden_layers")
+            if "num_hidden_layers" in target
+            else target.get("n_layers")
+        )
         positive_int("target_config.num_hidden_layers", count)
         if target.get("model_type") == "dory":
             # Taps refer to complete attention/MLP visits in the effective config.
@@ -75,6 +83,26 @@ class TargetFeatureSpec:
             ):
                 raise ValueError("Dory taps require per_loop and one post pass")
             count = (count + (loops - 1) * parts[1]) // 2
+        elif target.get("model_type") == "huginn_raven":
+            prelude = target.get("n_layers_in_prelude")
+            core = target.get("n_layers_in_recurrent_block")
+            coda = target.get("n_layers_in_coda")
+            loops = target.get("mean_recurrence")
+            if (
+                any(type(n) is not int or n < 0 for n in (prelude, coda))
+                or type(core) is not int
+                or core < 1
+                or type(loops) is not int
+                or loops < 1
+            ):
+                raise ValueError("Invalid huginn_raven recurrent block layout")
+            if prelude + core + coda != count:
+                raise ValueError(
+                    "huginn_raven block counts must sum to num_hidden_layers"
+                )
+            if target.get("post_kv_repeats", 1) != 1:
+                raise ValueError("huginn_raven taps require post_kv_repeats=1")
+            count = prelude + loops * core + coda
         if any(layer >= count for layer in self.target_layer_ids):
             raise ValueError("target_layer_ids exceed target num_hidden_layers")
         if count - 1 in self.target_layer_ids:

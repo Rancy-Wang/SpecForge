@@ -68,7 +68,11 @@ def validate_target(config: DraftConfig, target: Mapping) -> None:
     """Recheck saved semantics and binding dimensions against the supplied target."""
     target = _text_config(target)
     if config.target_bindings:
-        hidden_size = target.get("hidden_size")
+        hidden_size = (
+            target.get("hidden_size")
+            if "hidden_size" in target
+            else target.get("n_embd")
+        )
         positive_int("target_config.hidden_size", hidden_size)
         if hidden_size != config.hidden_size:
             raise ValueError("bound target hidden_size must match draft hidden_size")
