@@ -56,6 +56,11 @@ class DFlash2DraftModel(DraftPreTrainedModel):
             device=device,
             dtype=dtype,
         )
+        if (
+            getattr(draft.target_logit_transform, "selector_softcap_mode", None)
+            == "after_correction"
+        ):
+            self.candidate_selector.post_softcap = spec.final_logit_softcapping
         self.post_init()
 
     def unary_logits_transform_is_identity(self) -> bool:
@@ -74,7 +79,18 @@ class DFlash2DraftModel(DraftPreTrainedModel):
         return logits
 
     def compute_logits(self, hidden: Tensor) -> Tensor:
-        return self.transform_unary_logits(self.lm_head(hidden))
+        return self.project(hidden)["logits"]
+
+    def project(self, hidden: Tensor):
+        # Materialize once per loss chunk. Saturated tanh cannot be inverted to
+        # recover raw top-k scores, even in FP32.
+        raw = getattr(self.lm_head, "raw_logits", self.lm_head)(hidden)
+        output = {"logits": self.transform_unary_logits(raw)}
+        if self.candidate_selector.post_softcap is not None:
+            output["selector_logits"] = (
+                raw.float() * self.config.draft.spec_config.output_multiplier
+            )
+        return output
 
     def forward(
         self,

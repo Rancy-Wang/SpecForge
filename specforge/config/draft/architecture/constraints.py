@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..logits import SoftcapLogitTransformSpec
+
 if TYPE_CHECKING:
     from ..model import DraftConfig
 
@@ -36,6 +38,17 @@ def validate_target_context(config: DraftConfig) -> None:
 
 def validate_dflash2(config: DraftConfig) -> None:
     validate_target_context(config)
+    transform = config.target_logit_transform
+    if isinstance(transform, SoftcapLogitTransformSpec):
+        spec = config.spec_config
+        if (
+            transform.valid_vocab_size > config.vocab_size
+            or spec.target_features.mask_token_id >= transform.valid_vocab_size
+            or spec.selector_top_k > transform.valid_vocab_size
+            or spec.final_logit_softcapping != transform.softcap
+            or spec.output_multiplier != 1
+        ):
+            raise ValueError("Inconsistent softcap, selector, mask or valid vocabulary")
     if config.spec_config.selector_top_k > config.draft_vocab_size:
         raise ValueError("spec_config.selector_top_k must not exceed draft_vocab_size")
     for name, layer in config.layer_configs.items():

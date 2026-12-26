@@ -27,7 +27,7 @@ class FinalHiddenFeatureSpec:
 
 @dataclass(frozen=True, kw_only=True)
 class TargetFeatureSpec:
-    """Tap k is decoder layer k's output before the final norm, read as layer k+1's input."""
+    """Decoder output taps. Inkling2 also has a terminal post-norm tap."""
 
     hidden_size: int
     mask_token_id: int
@@ -48,6 +48,25 @@ class TargetFeatureSpec:
                 "target_layer_ids must be strictly increasing, the capture order"
             )
 
+    def resolve_inkling_layers(self, target: Mapping, *, num_passes=None):
+        loop = target.get("loop_config") or {}
+        depth = loop.get("num_passes") if num_passes is None else num_passes
+        if (
+            target.get("num_hidden_layers") != 24
+            or loop.get("core_start") != 6
+            or loop.get("core_end") != 18
+            or type(depth) is not int
+            or depth not in (3, 4, 5)
+            or (depth != 3 and loop.get("is_varloop") is not True)
+        ):
+            raise ValueError("Invalid Inkling2 loop layout or depth")
+        taps = (5, 5 + 6 * depth, 5 + 12 * depth, 12 + 12 * depth)
+        if self.target_layer_ids not in ((5, 23, 41, 48), taps):
+            raise ValueError(
+                "Expected semantic Inkling2 taps ending at post-final-norm"
+            )
+        return taps
+
     def validate_target(self, target: Mapping) -> None:
         width = (
             target.get("hidden_size")
@@ -65,6 +84,9 @@ class TargetFeatureSpec:
             else target.get("n_layers")
         )
         positive_int("target_config.num_hidden_layers", count)
+        if target.get("model_type") in ("inkling2_loop", "inkling2_loop_text"):
+            self.resolve_inkling_layers(target)
+            return
         if target.get("model_type") == "dory":
             # Taps refer to complete attention/MLP visits in the effective config.
             parts = tuple(

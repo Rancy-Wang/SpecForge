@@ -126,9 +126,15 @@ def collect_block_metrics(
         p = predictions.select(part)
         hidden = p.hidden.unsqueeze(0)
         labels, mask = p.labels.unsqueeze(0), p.mask.unsqueeze(0)
-        logits = p.project()["logits"].float().unsqueeze(0)
+        projected = p.project()
+        logits = projected["logits"].float().unsqueeze(0)
+        candidate_logits = projected.get(
+            "selector_logits", projected["logits"]
+        ).unsqueeze(0)
         width = min(top_k, logits.shape[-1])
-        unary = dflash_unary_diagnostics(logits, labels, top_k=width)
+        unary = dflash_unary_diagnostics(
+            logits, labels, top_k=width, candidate_logits=candidate_logits
+        )
         loss_weights = weights[part].unsqueeze(0)
         position_den = mask.sum((0, 1))
         selected = None

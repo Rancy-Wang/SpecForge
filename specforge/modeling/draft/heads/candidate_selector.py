@@ -10,6 +10,12 @@ from transformers import initialization as init
 class CandidateSelector(nn.Module):
     """Low-rank transition scorer used to select a coherent token path."""
 
+    post_softcap: float | None = None
+
+    def _finish(self, scores):
+        cap = self.post_softcap
+        return scores if cap is None else cap * torch.tanh(scores.float() / cap)
+
     def __init__(
         self,
         *,
@@ -73,7 +79,7 @@ class CandidateSelector(nn.Module):
         successor = self.successor_codebook[candidate_ids]
         context = predecessor * self.hidden_projection(hidden_states)
         transition = torch.einsum("...r,...kr->...k", context, successor)
-        return unary_logits + transition
+        return self._finish(unary_logits + transition)
 
     def build_lattice(
         self,
@@ -95,11 +101,13 @@ class CandidateSelector(nn.Module):
         predecessor = self.predecessor_codebook[predecessor_ids]
         successor = self.successor_codebook[candidate_ids]
         context = predecessor * self.hidden_projection(hidden_states)[:, :, None]
-        return unary_logits[:, :, None] + torch.einsum(
+        scores = unary_logits[:, :, None] + torch.einsum(
             "blpr,blcr->blpc",
             context,
             successor,
         )
+
+        return self._finish(scores)
 
     def greedy_path(
         self,

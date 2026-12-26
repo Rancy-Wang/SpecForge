@@ -26,7 +26,12 @@ from .attention import AttentionSpec, GQASpec, MHASpec, MLASpec
 from .conv import ConvSpec, GroupedCausalConvSpec
 from .conv.constraints import validate_grouped_causal
 from .layer import KIND_BY_REFERENCE_FIELD
-from .logits import MuPLogitTransformSpec, NoLogitTransformSpec, TargetLogitSpec
+from .logits import (
+    MuPLogitTransformSpec,
+    NoLogitTransformSpec,
+    SoftcapLogitTransformSpec,
+    TargetLogitSpec,
+)
 from .mlp import DenseFFNSpec, FFNSpec, MoEFFNSpec
 from .norm import NormSpec, RMSNormSpec
 from .residual import ResidualSpec, StandardResidualSpec
@@ -238,6 +243,7 @@ for _kind, _schema in (
     ("rope", YaRNSpec),
     ("logits", NoLogitTransformSpec),
     ("logits", MuPLogitTransformSpec),
+    ("logits", SoftcapLogitTransformSpec),
 ):
     register_component_schema(_kind, _schema)
 

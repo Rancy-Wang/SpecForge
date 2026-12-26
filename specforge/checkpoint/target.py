@@ -45,6 +45,47 @@ class _ScaledTensorRef(TensorRef):
         return (weight.float() * (gain[:, None] / self.factor)).to(weight.dtype)
 
 
+@dataclass(frozen=True)
+class _NormalizedEmbeddingRef(TensorRef):
+    norm: TensorRef
+    eps: float
+
+    def read(self, region=None):
+        # Even Shard(1) needs the RMS of the whole row before slicing columns.
+        rows = None if region is None else (region[0], slice(None))
+        weight = super().read(rows)
+        gain = self.norm.read().float()
+        if not gain.isfinite().all():
+            raise ValueError("Non-finite Inkling2 embed_norm")
+        x = weight.float()
+        x = x * (x.square().mean(-1, keepdim=True) + self.eps).rsqrt() * gain
+        if region is not None and len(region) > 1:
+            x = x[..., region[1]]
+        return x.to(weight.dtype)
+
+
+def _inkling_table(refs, config, name, ref):
+    shape = (
+        config.get("padded_vocab_size") or config["vocab_size"],
+        config["hidden_size"],
+    )
+    if ref.info.shape != shape or not ref.info.dtype.is_floating_point:
+        raise ValueError(f"Invalid Inkling2 table {ref.key}")
+    if name == "lm_head":
+        return ref
+    norm = refs.get("model.llm.embed_norm.weight")
+    eps = config.get("rms_norm_eps")
+    if (
+        norm is None
+        or norm.info.shape != shape[1:]
+        or not norm.info.dtype.is_floating_point
+        or eps != 1e-6
+    ):
+        raise ValueError("Invalid Inkling2 embed_norm or epsilon")
+    _validate_unquantized(norm.key, norm)
+    return _NormalizedEmbeddingRef(ref.store, ref.key, norm, eps)
+
+
 def _dory_table(refs, config, name, ref):
     shape = (config["vocab_size"], config["hidden_size"])
     if ref.info.shape != shape or not ref.info.dtype.is_floating_point:
@@ -114,7 +155,12 @@ def resolve_target_tensor(store, config, name):
     overrides = store.keys if isinstance(store, TargetWeights) else {}
     dory = config.get("model_type") == "dory"
 
+    inkling = config.get("model_type") in ("inkling2_loop", "inkling2_loop_text")
+
     def keys_for(module):
+        if inkling and module not in overrides:
+            key = {"embed_tokens": "embed", "lm_head": "unembed"}[module]
+            return (f"model.llm.{key}.weight",)
         if dory and module == "embed_tokens" and module not in overrides:
             return ("backbone.embeddings.weight",)
         return (overrides[module],) if module in overrides else _TARGET_KEYS[module]
@@ -126,6 +172,7 @@ def resolve_target_tensor(store, config, name):
     if (
         name == "lm_head"
         and not dory
+        and not inkling
         and not found
         and name not in overrides
         and _ties_word_embeddings(config)
@@ -137,6 +184,8 @@ def resolve_target_tensor(store, config, name):
         )
     ref = refs[found[0]]
     _validate_unquantized(name, ref)
+    if inkling:
+        return _inkling_table(refs, config, name, ref)
     if dory:
         return _dory_table(refs, config, name, ref)
     if config.get("model_type") == "huginn_raven":

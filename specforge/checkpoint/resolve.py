@@ -151,6 +151,14 @@ def target_configuration(directory):
     config = read_json(Path(directory) / "config.json")
     text_section = config.get("text_config")
     text = dict(text_section) if isinstance(text_section, dict) else dict(config)
+    if config.get("model_type") == "inkling2_loop":
+        if not isinstance(text_section, dict) or text.get("model_type") not in (
+            None,
+            "inkling2_loop",
+            "inkling2_loop_text",
+        ):
+            raise ValueError("Expected Inkling2 text_config")
+        text["model_type"] = "inkling2_loop_text"
     # Composite wrappers (e.g. Qwen3.5 VL) own the top-level lm_head and tie flag.
     if isinstance(config.get("tie_word_embeddings"), bool):
         text["tie_word_embeddings"] = config["tie_word_embeddings"]

@@ -24,6 +24,7 @@ def dflash_unary_diagnostics(
     target_ids: torch.Tensor,
     *,
     top_k: int,
+    candidate_logits: torch.Tensor | None = None,
 ) -> _DFlashUnaryDiagnostics:
     """Project draft states once and derive the strict unary top-k view."""
 
@@ -31,7 +32,9 @@ def dflash_unary_diagnostics(
     hard_label_probability = probabilities.gather(-1, target_ids.unsqueeze(-1)).squeeze(
         -1
     )
-    topk_logits, candidate_ids = objective_logits.topk(
+    if candidate_logits is None:
+        candidate_logits = objective_logits
+    topk_logits, candidate_ids = candidate_logits.topk(
         min(top_k, objective_logits.shape[-1]),
         dim=-1,
     )

@@ -12,7 +12,7 @@ from torch.utils._python_dispatch import (
 from torch.utils._pytree import tree_leaves
 
 from specforge.config.draft._validation import positive_int
-from specforge.config.draft.logits import TargetLogitSpec
+from specforge.config.draft.logits import SoftcapLogitTransformSpec, TargetLogitSpec
 
 from .layers.logits import TargetLogitTransform
 from .layers.registry import build_component
@@ -289,7 +289,16 @@ class BoundLMHead(_TargetWeight):
         self.logit_transform.transform_weight_(value)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        return F.linear(hidden, self.bound_weight())
+        if isinstance(self.config, SoftcapLogitTransformSpec):
+            cap = self.config.softcap
+            return cap * torch.tanh(self.raw_logits(hidden).float() / cap)
+        return self.raw_logits(hidden)
+
+    def raw_logits(self, hidden: Tensor) -> Tensor:
+        weight = self.bound_weight()
+        if isinstance(self.config, SoftcapLogitTransformSpec):
+            weight = weight[: self.config.valid_vocab_size]
+        return F.linear(hidden, weight)
 
     def candidate_weights(self, token_ids: Tensor) -> Tensor:
         """Gather installed, transformed rows for candidate-only logit scoring."""

@@ -125,7 +125,12 @@ class DFlash2Objective:
         def compute(calc):
             top_k = model.config.draft.spec_config.selector_top_k
             predictions, labels = calc.predictions, calc.labels
-            if calc.request.terms[0].loss.kind in ("ce", "ce_l1"):
+            if model.candidate_selector.post_softcap is not None:
+                # CE sees capped scores. Candidate ranking sees the original
+                # logits; apply the cap exactly once after each transition.
+                unary, ids = calc.outputs()["selector_logits"].topk(top_k, dim=-1)
+                calc.run((0,))
+            elif calc.request.terms[0].loss.kind in ("ce", "ce_l1"):
                 calc.run((0,), top_k=top_k)
                 stats = calc.statistics[0]
                 ids, unary = stats["topk_ids"], stats["topk_values"]

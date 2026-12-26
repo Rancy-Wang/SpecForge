@@ -6,7 +6,12 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from .._validation import finite_number, positive_int
-from ..logits import MuPLogitTransformSpec, NoLogitTransformSpec, TargetLogitSpec
+from ..logits import (
+    MuPLogitTransformSpec,
+    NoLogitTransformSpec,
+    SoftcapLogitTransformSpec,
+    TargetLogitSpec,
+)
 
 if TYPE_CHECKING:
     from ..model import DraftConfig
@@ -28,8 +33,9 @@ def resolve_target_logits(target: Mapping) -> TargetLogitSpec:
     target fields are not interpreted; bundled targets need a logits oracle.
     """
     target = _text_config(target)
+    inkling = target.get("model_type") in ("inkling2_loop", "inkling2_loop_text")
     neutral_values = {
-        "final_logit_softcapping": None,
+        "final_logit_softcapping": 30.0 if inkling else None,
         "logit_scale": 1,
         "logits_scale": 1,
         "logits_scaling": 1,
@@ -52,6 +58,20 @@ def resolve_target_logits(target: Mapping) -> TargetLogitSpec:
         # MiniCPM divides hidden states by hidden_size / dim_model_base before the head
         raise ValueError(f"unsupported target logit setting dim_model_base={base!r}")
     multiplier = target.get("logits_mup_width_multiplier")
+    if inkling:
+        valid = target.get("unpadded_vocab_size")
+        positive_int("unpadded_vocab_size", valid)
+        if (
+            target.get("final_logit_softcapping") != 30.0
+            or multiplier is not None
+            or valid > bound_vocab_size(target)
+        ):
+            raise ValueError("Invalid Inkling2 softcap or vocabulary")
+        return SoftcapLogitTransformSpec(
+            softcap=30.0,
+            valid_vocab_size=valid,
+            selector_softcap_mode="after_correction",
+        )
     if multiplier is None:
         return NoLogitTransformSpec()
     return MuPLogitTransformSpec(multiplier=multiplier)
@@ -88,4 +108,9 @@ def validate_target(config: DraftConfig, target: Mapping) -> None:
     if "lm_head" in config.target_bindings:
         if config.target_logit_transform != resolve_target_logits(target):
             raise ValueError("target_logit_transform does not match target_config")
+    if (
+        isinstance(config.target_logit_transform, SoftcapLogitTransformSpec)
+        and config.architecture != "DFlash2DraftModel"
+    ):
+        raise ValueError("softcap target requires DFlash2")
     config.spec_config.validate_target(target)

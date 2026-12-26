@@ -4,7 +4,11 @@ from dataclasses import asdict, replace
 
 from specforge.config.draft.attention import GQASpec, MHASpec, MLASpec
 from specforge.config.draft.conv import GroupedCausalConvSpec
-from specforge.config.draft.logits import MuPLogitTransformSpec, NoLogitTransformSpec
+from specforge.config.draft.logits import (
+    MuPLogitTransformSpec,
+    NoLogitTransformSpec,
+    SoftcapLogitTransformSpec,
+)
 from specforge.config.draft.mlp import DenseFFNSpec
 from specforge.config.draft.norm import RMSNormSpec
 from specforge.config.draft.residual import StandardResidualSpec
@@ -28,7 +32,11 @@ def common(config, *, eagle=False, native=False):
     require(
         config.target_logit_transform is None
         or type(config.target_logit_transform)
-        in (NoLogitTransformSpec, MuPLogitTransformSpec),
+        in (NoLogitTransformSpec, MuPLogitTransformSpec)
+        or (
+            config.architecture == "DFlash2DraftModel"
+            and isinstance(config.target_logit_transform, SoftcapLogitTransformSpec)
+        ),
         f"target logit transform {type(config.target_logit_transform).__name__}",
     )
     require(
@@ -289,6 +297,15 @@ def dflash2(config):
     result = context(config)
     result["architectures"] = ["DFlash2DraftModel"]
     spec = config.spec_config
+    if isinstance(config.target_logit_transform, SoftcapLogitTransformSpec):
+        count = spec.target_features.target_layer_ids[-1]
+        result["num_target_layers"] = count
+        result["dflash_config"].update(
+            num_target_layers=count,
+            capture_final_norm=True,
+            valid_vocab_size=config.target_logit_transform.valid_vocab_size,
+            selector_softcap_mode=config.target_logit_transform.selector_softcap_mode,
+        )
     result["dflash_config"].update(
         {
             name: getattr(spec, name)
