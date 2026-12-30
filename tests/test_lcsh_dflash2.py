@@ -126,11 +126,23 @@ def test_invalid_anchor_eos_gap_and_determinism():
         plan(b, ["sample"], 1, head=5)
 
 
-def test_pure_loss_adt_and_gradient_exact():
+@pytest.mark.parametrize("masked_capture", [False, True])
+def test_pure_loss_adt_and_gradient_exact(masked_capture):
     _, runtime = build_runtime(
         "DFlash2DraftModel", weighting={"kind": "exponential", "gamma": 7.0}
     )
     data = given([2, 5, 8], [1, 1, 1], 8)
+    if masked_capture:
+        del data["lcsh_off"]
+        data["loss_mask"][0, 7] = 0
+        data["lcsh_valid"] = torch.zeros(1, 3, 3, dtype=torch.bool)
+        data["lcsh_shallow"] = torch.full((1, 3, 3, 64), float("nan"))
+        data["lcsh_slots"] = torch.arange(0)
+        blocks, ctx = prepare(dflash2_config(), data)
+        assert ctx is data["hidden_states"]
+        assert blocks.weights[0, 0, 5:7].tolist() == [0, 1]
+        with pytest.raises(RuntimeError, match="stale shallow width"):
+            prepare(dflash2_config(), dict(data, lcsh_slots=torch.arange(3)))
 
     def run(d):
         runtime.zero_grad(set_to_none=True)

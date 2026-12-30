@@ -78,7 +78,10 @@ def plan(
         h = torch.full_like(available, head)
     result["anchor_keep"] = result["anchor_keep"] & (available >= h)
     w = 7 + (v < 0.6).long() if width is None else torch.full_like(h, width)
-    return dict(result, lcsh_h=h, lcsh_w=w)
+    # Encode the context width in a host tensor shape, like anchor_capacity.
+    # This avoids a data-dependent device synchronization during training.
+    slots = 3 if ((h > 1) & result["anchor_keep"]).any() else 0
+    return dict(result, lcsh_h=h, lcsh_w=w, lcsh_slots=torch.arange(slots))
 
 
 def prepare(config, batch):
@@ -109,6 +112,8 @@ def prepare(config, batch):
     weights = (
         valid & keep[..., None] & (j >= h[..., None]) & (j < w[..., None])
     ).float()
+    # Pure W8 permits per-token supervision following a gap. Keep its exact mask.
+    weights = torch.where(((h == 1) & (w == 8))[..., None], blocks.weights, weights)
     blocks = replace(blocks, input_ids=ids.flatten(1), weights=weights)
     context = batch["hidden_states"]
     live = (phases(h) > 0) & keep[..., None]
@@ -129,11 +134,20 @@ def prepare(config, batch):
     if supplied.shape != live.shape or supplied.dtype != torch.bool:
         raise ValueError("lcsh_valid must be boolean [batch, anchors, 3]")
     torch._assert_async((supplied == live).all(), "misaligned shallow capture")
+    # Even masked keys can change BF16 GEMM/reduction shapes. Reuse Pure's
+    # original layout whenever there is no shallow context in the whole batch.
+    slots = batch.get("lcsh_slots")
+    width = slots.numel() if slots is not None else (3 if live.any() else 0)
+    if width not in (0, 3):
+        raise ValueError("LCSH needs zero or three shallow slots")
+    torch._assert_async(live.any() == (width == 3), "stale shallow width")
+    if width == 0:
+        return blocks, context
     # Scrub stale branches before RMSNorm. A masked NaN could corrupt the gradient.
     shallow = shallow.masked_fill(~live[..., None], 0).to(context.dtype)
     old = blocks.layer_inputs[0].attention_layout
     kv = old.context_blocks
-    local = a[..., None] + j[:3]
+    local = a[..., None] + j[:width]
     keys = torch.cat(
         [
             old.key_positions[:, : context.size(1)],
