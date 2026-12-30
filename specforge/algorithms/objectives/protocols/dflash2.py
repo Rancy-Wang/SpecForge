@@ -108,18 +108,29 @@ class DFlash2Objective:
     def __call__(self, runtime, batch, *, step, total_steps, **context):
         model = runtime.draft_model
         protocol = model.config.draft.spec_config.protocol
-        blocks = prepare_blocks(
-            model.config.draft,
-            batch,
-            num_anchors=self.num_anchors,
-        )
+        features = batch["hidden_states"]
+        hybrid = "lcsh_h" in batch
+        if hybrid:
+            from ..lcsh import prepare, relative_tail
+
+            if runtime.anchor_sampling != "device":
+                raise ValueError(
+                    "LCSH has precomputed anchors; disable host resampling"
+                )
+            blocks, features = prepare(model.config.draft, batch)
+        else:
+            blocks = prepare_blocks(
+                model.config.draft, batch, num_anchors=self.num_anchors
+            )
         output = model(
             blocks.input_ids,
-            batch["hidden_states"],
+            features,
             blocks.layer_inputs,
             mtp_features=blocks.mtp_features,
             output_logits=False,
         )
+        if hybrid:
+            output, blocks = relative_tail(output, blocks, batch["lcsh_h"])
         scale = self.selector_scale(step, total_steps)
 
         def compute(calc):
@@ -173,6 +184,18 @@ class DFlash2Objective:
                     selected = ids.gather(-1, scores.argmax(-1, keepdim=True)).squeeze(
                         -1
                     )
+                    if hybrid:
+                        mask = calc.request.terms[0].mask > 0
+                        calc.ratios["first_tail_acc"] = (
+                            ((selected[:, 1] == labels[:, 1]) & mask[:, 1])
+                            .sum()
+                            .float(),
+                            mask[:, 1].sum().float(),
+                        )
+                        calc.ratios["tail_recall_at_k"] = (
+                            (covered.any(-1) & mask).sum().float(),
+                            mask.sum().float(),
+                        )
                     calc.ratios["accepted_draft_tokens"] = accepted_draft_tokens(
                         selected == labels,
                         calc.request.terms[0].mask > 0,

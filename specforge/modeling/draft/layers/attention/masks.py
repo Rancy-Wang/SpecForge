@@ -121,6 +121,37 @@ class ContextBlocks:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
+class ShallowContextBlocks(ContextBlocks):
+    """R4 prefix, then three block-local context rows per independent query block."""
+
+    def __call__(self, b, h, q, k):
+        i = q // self.block_size
+        batch = b % self.context_lengths.shape[0]
+        t = self.num_context_rows - 3 * self.context_lengths.shape[1]
+        prefix = k < self.context_lengths[batch, i]
+        shallow = (k >= t) & ((k - t) // 3 == i)
+        key = torch.where(k < self.num_context_rows, k, 0)
+        context = (prefix | shallow) & self.context_valid[
+            b % self.context_valid.shape[0], key
+        ]
+        noise = ((k - self.num_context_rows) // self.block_size) == i
+        return (
+            torch.where(k < self.num_context_rows, context, noise)
+            & self.active_blocks[batch, i]
+        )
+
+    def compute_visibility(self):
+        # Only dense/eager backends need this oracle. Flex invokes the scalar mask.
+        device = self.context_lengths.device
+        b = torch.arange(self.context_lengths.shape[0], device=device)[:, None, None]
+        q = torch.arange(self.num_queries, device=device)[None, :, None]
+        k = torch.arange(self.num_context_rows + self.num_queries, device=device)[
+            None, None, :
+        ]
+        return self(b, 0, q, k)[:, None]
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
 class AttentionLayout:
     """Logical positions and visibility, with optional explicit active queries.
 
